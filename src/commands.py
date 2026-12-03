@@ -1,83 +1,23 @@
 """
-TODO Create Docstring
+Hand gesture recognition and command triggering for the music player.
+
+Defines MediaPipe hand landmark indices, calculates geometric hand
+measurements, and uses configurable thresholds to recognise gestures.
+Detected gestures are associated with commands through a registration
+system and triggered after a configurable hold duration and cooldown.
+
+Gesture detection is based on normalised fingertip distances and finger
+orientations, making it less sensitive to the apparent size of the hand.
+
+The thresholds below can be adjusted to improve recognition reliability
+for different hand sizes, camera positions, and gesture execution.
 """
 
 # External Imports
 import math
 import time
 
-# Internal Imports
-
-
-# ---------------------------------------------------------------------------
-# Landmark indices
-# ---------------------------------------------------------------------------
-WRIST = 0
-THUMB_TIP = 4
-INDEX_MCP = 5
-INDEX_TIP = 8
-MIDDLE_MCP = 9
-FINGER_TIPS = [8, 12, 16, 20]   # index, middle, ring, pinky
-
-# ---------------------------------------------------------------------------
-# TUNABLE THRESHOLDS (curl = fingertip-to-wrist distance / hand size)
-# ---------------------------------------------------------------------------
-EXTENDED = 1.6          # curl above this -> finger counts as straight
-CURLED = 1.3            # curl below this -> finger counts as folded
-FIST_MAX = 1.0
-OK_PINCH_MAX = 0.3      # thumb tip to index tip gap / hand size; tune with debug text
-MIDDLE_TIP = 12
-PEACE_SPREAD_MIN = 0.25 
-
-C_CURL_RANGE = (1.1, 1.6)
-C_GAP_RANGE = (0.4, 1.2)
-
-DIRECTION_TOLERANCE = 35   # degrees either side of up/down/left/right
-
-HOLD_FRAMES = 8            # frames a gesture must persist before firing
-COOLDOWN_SECONDS = 1.0     # one-shot gestures: minimum time between firings
-REPEAT_SECONDS = 0.2       # repeating gestures: time between firings
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-def dist(a, b):
-    return math.hypot(a[0] - b[0], a[1] - b[1])
-
-
-def hand_metrics(points):
-    hand_size = dist(points[WRIST], points[MIDDLE_MCP])
-    curls = [dist(points[t], points[WRIST]) / hand_size for t in FINGER_TIPS]
-    pinch_gap = dist(points[THUMB_TIP], points[INDEX_TIP]) / hand_size
-    return curls, pinch_gap
-
-
-def pointing_angle(points):
-    """Angle of the index finger in degrees on screen:
-    0 = right, 90 = up, 180 = left, 270 = down."""
-    dx = points[INDEX_TIP][0] - points[INDEX_MCP][0]
-    dy = points[INDEX_TIP][1] - points[INDEX_MCP][1]
-    return math.degrees(math.atan2(-dy, dx)) % 360   # -dy: image y points down
-
-
-def angle_diff(a, b):
-    return abs((a - b + 180) % 360 - 180)
-
-
-def is_pointing(points):
-    """Index straight, middle/ring/pinky folded (thumb ignored)."""
-    curls, _ = hand_metrics(points)
-    return curls[0] > EXTENDED and all(c < CURLED for c in curls[1:])
-
-
-def points_toward(points, target_angle):
-    return (
-        is_pointing(points)
-        and angle_diff(pointing_angle(points), target_angle) < DIRECTION_TOLERANCE
-    )
-
-
+# Debug Code
 def debug_text(points):
     """Live values to display while tuning."""
     curls, gap = hand_metrics(points)
@@ -87,154 +27,351 @@ def debug_text(points):
     ]
 
 
+# ---------------------------------------------------------------------------
+# Landmark Indices
+# ---------------------------------------------------------------------------
+
+# MediaPipe Hand Landmark Indices
+WRIST = 0
+THUMB_TIP = 4
+INDEX_MCP = 5                  # Index Finger Knuckle
+INDEX_TIP = 8
+MIDDLE_MCP = 9                 # Middle Finger Knuckle
+MIDDLE_TIP = 12
+
+# Fingertips In Index, Middle, Ring, Pinky Order
+FINGER_TIPS = [8, 12, 16, 20]   # index, middle, ring, pinky
+
+
+# ---------------------------------------------------------------------------
+# Tunable Thresholds
+# ---------------------------------------------------------------------------
+
+# Finger Extension: Fingertip-to-Wrist Distance / Hand Size
+EXTENDED = 1.6                 # Minimum ratio for a finger to count as extended
+CURLED = 1.3                   # Maximum ratio for a finger to count as folded
+FIST_MAX = 1.0                 # Maximum ratio for a tightly closed fist
+
+# Pinch Detection: Thumb-Index Distance / Hand Size
+OK_PINCH_MAX = 0.3             # Maximum gap for the thumb and index finger to form an OK sign
+
+# Peace Sign: Index-Middle Fingertip Distance / Hand Size
+PEACE_SPREAD_MIN = 0.25        # Minimum separation to distinguish a V from two closed fingers
+
+# C-Gesture Detection
+C_CURL_RANGE = (1.1, 1.6)      # Accepted finger extension range for the C-shaped gesture
+C_GAP_RANGE = (0.4, 1.2)       # Accepted thumb-index separation range for the C-shaped gesture
+
+# Direction Detection
+DIRECTION_TOLERANCE = 35       # Maximum angular deviation from the target direction [degrees]
+
+# Gesture Trigger Timing
+HOLD_FRAMES = 8                # Consecutive frames required to recognise a gesture
+COOLDOWN_SECONDS = 1.0         # Minimum interval between one-shot command executions [s]
+REPEAT_SECONDS = 0.2           # Minimum interval between repeated command executions [s]
+
+
+# ---------------------------------------------------------------------------
+# Calculation Functions 
+# ---------------------------------------------------------------------------
+
+# Hand Measurements
+def dist(a, b):
+    """Calculate the Euclidean distance between two 2D points."""
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+def hand_metrics(points):
+    """
+    Calculate normalised finger extension and thumb-index separation.
+
+    Finger extension is measured as the distance from each fingertip to the
+    wrist, normalised by the wrist-to-middle-knuckle distance. This makes
+    the measurements less sensitive to the apparent size of the hand.
+
+    Args:
+        points: Detected hand landmark positions.
+
+    Returns:
+        tuple: Finger extension values and the normalised thumb-index gap.
+    """
+
+    # Use hand size as a reference to make measurements scale-independent
+    hand_size = dist(points[WRIST], points[MIDDLE_MCP])
+
+    # Measure how extended each finger is relative to the wrist
+    curls = [dist(points[t], points[WRIST]) / hand_size for t in FINGER_TIPS]
+
+    # Measure the separation between the thumb and index fingertip.
+    pinch_gap = dist(points[THUMB_TIP], points[INDEX_TIP]) / hand_size
+
+    return curls, pinch_gap
+
+
+# Angle Measurements
+def pointing_angle(points):
+    """
+    Calculate the direction of the index finger in screen coordinates.
+
+    Uses the vector from the index knuckle to the fingertip. Angles are measured
+    counter-clockwise, with 0° = right, 90° = up, 180° = left, 270° = down.
+    """
+
+    # Define Directions
+    dx = points[INDEX_TIP][0] - points[INDEX_MCP][0]
+    dy = points[INDEX_TIP][1] - points[INDEX_MCP][1]
+
+    # Make dy negative since image coordinates increase downwards
+    return math.degrees(math.atan2(-dy, dx)) % 360
+
+def angle_diff(a, b):
+    """Calculate the smallest absolute angular difference between two angles."""
+    return abs((a - b + 180) % 360 - 180)
+
 def v_angle(points):
-    """Angle of the V on screen (same convention as pointing_angle: 90 = up).
-    Uses the midpoint of the two knuckles to the midpoint of the two tips."""
+    """
+    Calculate the direction of a V-shaped hand gesture.
+
+    Uses the vector from the midpoint of the index and middle knuckles
+    to the midpoint of their fingertips. Uses the same angle convention
+    as pointing_angle(): 0° = right, 90° = up, 180° = left, 270° = down.
+    """
+
+    # Calculate the midpoint between the two finger knuckles.
     base_x = (points[INDEX_MCP][0] + points[MIDDLE_MCP][0]) / 2
     base_y = (points[INDEX_MCP][1] + points[MIDDLE_MCP][1]) / 2
+
+    # Calculate the midpoint between the two fingertips.
     tip_x = (points[INDEX_TIP][0] + points[MIDDLE_TIP][0]) / 2
     tip_y = (points[INDEX_TIP][1] + points[MIDDLE_TIP][1]) / 2
+
+    # Determine the direction from the knuckle midpoint to the fingertip midpoint.
     return math.degrees(math.atan2(-(tip_y - base_y), tip_x - base_x)) % 360
 
 
+# Gesture Detection
+def is_pointing(points):
+    """
+    Check whether the index finger is extended while the other fingers are folded.
+
+    The thumb is ignored. Finger extension is determined using the
+    thresholds defined by EXTENDED and CURLED.
+    """
+
+    curls, _ = hand_metrics(points)
+
+    return curls[0] > EXTENDED and all(c < CURLED for c in curls[1:])
+
+def points_toward(points, target_angle):
+    """Check whether the hand is pointing within tolerance of a target direction"""
+    return (is_pointing(points) and angle_diff(pointing_angle(points), target_angle) < DIRECTION_TOLERANCE)
+
+
 # ---------------------------------------------------------------------------
-# Registry
+# Gesture Registry
 # ---------------------------------------------------------------------------
+
+# Initialise Gestures Registry
 GESTURES = {}
 
-
 def gesture(name, command=None, hold=None, repeat=False):
-    """Register a detector. `repeat=True` keeps firing while the gesture is held."""
+    """
+    Register a gesture detector and its associated command.
+
+    Returns a decorator that stores the detection function and its
+    configuration in GESTURES. The detector can then be used by
+    classify() to identify gestures.
+
+    Args:
+        name (str): Unique name identifying the gesture.
+        command (callable | None): Optional command executed when the
+            gesture is triggered.
+        hold (int | None): Number of consecutive frames required to
+            trigger the gesture. Defaults to HOLD_FRAMES.
+        repeat (bool): If True, repeatedly execute the command while
+            the gesture remains detected.
+
+    Returns:
+        callable: Decorator that registers the gesture detector.
+    """
+
     def decorator(detect_fn):
+        # Store Detector And Configuration In Gesture Registry
         GESTURES[name] = {
             "detect": detect_fn,
             "command": command,
-            "hold": hold or HOLD_FRAMES,
+            "hold": HOLD_FRAMES if hold is None else hold,
             "repeat": repeat,
         }
+        # Return Original Function To Preserve Its Behaviour
         return detect_fn
+    
     return decorator
 
 
 # ---------------------------------------------------------------------------
-# Commands (replace the prints with real actions)
+# Gesture Command Functions
 # ---------------------------------------------------------------------------
 
-def cmd_forward(ctrl):  ctrl.next()
-def cmd_backward(ctrl): ctrl.prev()
-def cmd_stop(ctrl):     ctrl.toggle_pause()
-def cmd_left(ctrl):     print("LEFT")
-def cmd_right(ctrl):    print("RIGHT")
-def cmd_c(ctrl):        print("C gesture")
-def cmd_fist(ctrl):     print("FIST")
-def cmd_ok(ctrl):       print("OK")
-def cmd_peace(ctrl):    ctrl.quit()
+# Pause Commands
+def cmd_ok(ctrl):
+    print("Play Music")
+    ctrl.toggle_pause()
+
+
+# Volume Commands
+def cmd_up(ctrl):
+    print("Volume Up")
+
+def cmd_down(ctrl):
+    print("Volume Down")
+
+
+# Skip Commands
+def cmd_left(ctrl):
+    print("Previous")
+    ctrl.prev()
+
+def cmd_right(ctrl):
+    print("Next")
+    ctrl.next()
+
+
+# Quit Music Player Command
+def cmd_peace(ctrl):
+    print("Peace Out")
+    ctrl.quit()
 
 
 # ---------------------------------------------------------------------------
-# Gesture definitions (first match wins)
+# Hand Gesture Definitions
 # ---------------------------------------------------------------------------
-@gesture("FORWARD", command=cmd_forward, repeat=True)
+
+# Play/Pause Commands
+@gesture("OK", command=cmd_ok)
+def is_ok(points):
+    curls, gap = hand_metrics(points)
+    return (
+        gap < OK_PINCH_MAX                          # thumb and index tips touching
+        and curls[0] < EXTENDED                     # index is bent into the loop, not straight
+        and all(c > EXTENDED for c in curls[1:])    # middle, ring, pinky straight
+    )
+
+
+# Volume Commands
+@gesture("UP", command=cmd_up, repeat=True, hold=20)
 def is_forward(points):
     return points_toward(points, 90)
 
 
-@gesture("BACKWARD", command=cmd_backward, repeat=True)
+@gesture("DOWN", command=cmd_down, repeat=True, hold=20)
 def is_backward(points):
     return points_toward(points, 270)
 
 
-@gesture("LEFT", command=cmd_left, repeat=True)
+# Skip Commands
+@gesture("LEFT", command=cmd_left, repeat=False, hold=10)
 def is_left(points):
     return points_toward(points, 180)
 
-
-@gesture("RIGHT", command=cmd_right, repeat=True)
+@gesture("RIGHT", command=cmd_right, repeat=False, hold=10)
 def is_right(points):
     return points_toward(points, 0)
 
 
-@gesture("STOP", command=cmd_stop, hold=4)       # shorter hold = faster reaction
-def is_stop(points):
-    curls, _ = hand_metrics(points)
-    return all(c > EXTENDED for c in curls)
-
-
-@gesture("C", command=cmd_c)
-def is_c_shape(points):
-    curls, gap = hand_metrics(points)
-    return (
-        all(C_CURL_RANGE[0] < c < C_CURL_RANGE[1] for c in curls)
-        and C_GAP_RANGE[0] < gap < C_GAP_RANGE[1]
-    )
-
-
-@gesture("FIST", command=cmd_fist)
-def is_fist(points):
-    curls, _ = hand_metrics(points)
-    return all(c < FIST_MAX for c in curls)
-
-
-@gesture("OK", command=cmd_ok, hold=20)     # Hold for 20 frames
-def is_ok(points):
-    curls, gap = hand_metrics(points)
-    return (
-        gap < OK_PINCH_MAX                      # thumb and index tips touching
-        and curls[0] < EXTENDED                 # index is bent into the loop, not straight
-        and all(c > EXTENDED for c in curls[1:])  # middle, ring, pinky straight
-    )
-
-
-
-@gesture("PEACE", command=cmd_peace)
+# Quit Music Player Command
+@gesture("PEACE", command=cmd_peace, hold=20)
 def is_peace(points):
     curls, _ = hand_metrics(points)
     hand_size = dist(points[WRIST], points[MIDDLE_MCP])
     spread = dist(points[INDEX_TIP], points[MIDDLE_TIP]) / hand_size
 
     return (
-        curls[0] > EXTENDED and curls[1] > EXTENDED          # index + middle straight
-        and curls[2] < CURLED and curls[3] < CURLED          # ring + pinky folded
-        and spread > PEACE_SPREAD_MIN                        # fingers apart, a real V
-        and angle_diff(v_angle(points), 90) < DIRECTION_TOLERANCE   # pointing up
+        curls[0] > EXTENDED and curls[1] > EXTENDED                     # index + middle straight
+        and curls[2] < CURLED and curls[3] < CURLED                     # ring + pinky folded
+        and spread > PEACE_SPREAD_MIN                                   # fingers apart, a real V
+        and angle_diff(v_angle(points), 90) < DIRECTION_TOLERANCE       # pointing up
     )
 
 
 # ---------------------------------------------------------------------------
-# Classification + debounced triggering
+# Gesture Detection & Command Triggering
 # ---------------------------------------------------------------------------
+
 def classify(points):
+    """
+    Identify the gesture represented by the detected hand landmarks.
+
+    Checks each gesture detector in GESTURES and returns the name of the
+    first matching gesture.
+
+    Args:
+        points: Detected hand landmark positions.
+
+    Returns:
+        str | None: Name of the detected gesture, or None if no gesture matches.
+    """
+
+    # Check Each Gesture For A Match
     for name, entry in GESTURES.items():
         if entry["detect"](points):
             return name
+
+    # Return None If No Gesture Matches
     return None
 
-
 class GestureTrigger:
+    """Track detected gestures and trigger their associated commands."""
+
     def __init__(self):
-        self.current = None
-        self.count = 0
-        self.last_fired = 0.0
+        """Initialise gesture tracking and command timing."""
+
+        self.current = None         # Currently Detected Gesture
+        self.count = 0              # Consecutive Frames With The Same Gesture
+        self.last_fired = 0.0       # Time Of Last Executed Command [s]
 
     def update(self, name, ctrl=None):
+        """
+        Update the detected gesture and execute its associated command.
+
+        Tracks consecutive detections to prevent accidental activation.
+        Commands are triggered after the configured hold duration and
+        subject to either a repeat interval or a cooldown period.
+
+        Args:
+            name (str | None): Currently detected gesture name.
+            ctrl: Optional Controller Passed To The Gesture Command.
+
+        Returns:
+            None
+        """
+
+        # Update Consecutive Detection Count
         if name == self.current:
             self.count += 1
         else:
             self.current = name
             self.count = 1
 
+        # Retrieve Gesture Configuration
         entry = GESTURES.get(name)
+
+        # Skip Gestures Without An Associated Command
         if not entry or not entry["command"]:
             return
 
+        # Retrieve Current Time For Command Timing
         now = time.time()
-        if entry["repeat"]:
-            ready = (self.count >= entry["hold"]
-                     and now - self.last_fired > REPEAT_SECONDS)
-        else:
-            ready = (self.count == entry["hold"]
-                     and now - self.last_fired > COOLDOWN_SECONDS)
 
+        # Determine Whether The Gesture Is Ready To Trigger
+        if entry["repeat"]:
+            # Repeating Commands Require A Hold And A Repeat Interval
+            ready = (self.count >= entry["hold"] and now - self.last_fired > REPEAT_SECONDS)
+        else:
+            # Single Commands Trigger Once Per Hold And Cooldown Period
+            ready = (self.count == entry["hold"] and now - self.last_fired > COOLDOWN_SECONDS)
+
+        # Execute Command If All Trigger Conditions Are Met
         if ready:
             entry["command"](ctrl)
             self.last_fired = now
+
