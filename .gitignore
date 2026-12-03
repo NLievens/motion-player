@@ -13,3 +13,6 @@ venv.bak/
 
 # Music files
 library/
+
+# Temporary Storage Files
+add_commands.txt
