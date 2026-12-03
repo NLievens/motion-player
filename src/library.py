@@ -1,5 +1,8 @@
 """
-TODO Create Docstring
+Scan a music folder, extract audio metadata, and store it in a JSON library.
+
+Existing metadata is reused when files have not changed, while new or
+modified files are scanned and the library is updated accordingly.
 """
 
 # External Imports
@@ -16,7 +19,18 @@ EXTENSIONS = {".mp3", ".flac", ".m4a", ".ogg", ".wav", ".opus"}
 # ---------------------------------------------------------------------------
 
 def read_track(path: Path) -> dict:
-    """Read title, artist and duration from an audio file."""
+    """Extract track metadata from an audio file.
+
+    Reads the title, artist, and duration from the file's metadata, falling
+    back to the filename when metadata is missing.
+
+    Args:
+        path (Path): Path to the audio file.
+
+    Returns:
+        dict: Track metadata containing the title, artist, duration in
+            seconds and formatted as MM:SS, and file modification time.
+    """
 
     # Retrieve Audiofile From Path
     audio = MutagenFile(path, easy=True)
@@ -49,8 +63,18 @@ def read_track(path: Path) -> dict:
     }
 
 def update_library(FOLDER):
-    """
-    TODO Create Docstring
+    """Scan a music folder and update its JSON library.
+
+    Recursively scans for supported audio files, reuses cached metadata
+    for unchanged files, and extracts metadata for new or modified files.
+    Files that no longer exist are removed from the updated library.
+
+    Args:
+        FOLDER (Path): Root directory of the music collection.
+
+    Returns:
+        None: Saves the updated library to 'library.json' in the
+            specified folder.
     """
 
     # Define File Path From Folder Name
