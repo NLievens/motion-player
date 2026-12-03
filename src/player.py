@@ -180,6 +180,10 @@ class PlayQueue:
 # Define Music Player & Commands
 # ---------------------------------------------------------------------------
 
+# Initialise Volume Configuration
+DEFAULT_VOLUME = 0.5       # Initial playback volume [0.0 - 1.0]
+VOLUME_STEP = 0.05         # Volume change per adjustment [0.0 - 1.0]
+
 class Player:
     """Control audio playback through the pygame mixer.
 
@@ -191,6 +195,10 @@ class Player:
         self._pg = pygame
         pygame.mixer.init()
         self.paused = False
+
+        # Initialise Playback Volume
+        self.volume = DEFAULT_VOLUME
+        self._pg.mixer.music.set_volume(self.volume)
 
     def play(self, track: Track) -> None:
         self._pg.mixer.music.load(str(track.path))
@@ -220,4 +228,14 @@ class Player:
         # Stop Music And Music Player
         self._pg.mixer.music.stop()
         self._pg.mixer.quit()
+
+    def set_volume(self, volume: float) -> None:
+        """Set playback volume, clamped to the range [0.0, 1.0]."""
+        self.volume = max(0.0, min(1.0, volume))
+        self._pg.mixer.music.set_volume(self.volume)
+
+
+    def adjust_volume(self, change: float) -> None:
+        """Adjust playback volume by the supplied increment."""
+        self.set_volume(self.volume + change)
 

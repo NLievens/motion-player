@@ -11,7 +11,7 @@ from pathlib import Path
 
 # Internal Imports
 from library import update_library
-from player import load_library, PlayQueue, Player
+from player import load_library, PlayQueue, Player, VOLUME_STEP
 from tracking import HandTracker
 
 
@@ -60,6 +60,14 @@ class Controller:
     def toggle_pause(self):
         self.player.toggle_pause()
         print("paused" if self.player.paused else "resumed")
+
+    def volume_up(self):
+        self.player.adjust_volume(VOLUME_STEP)
+        print(f"Volume: {self.player.volume:.0%}")
+
+    def volume_down(self):
+        self.player.adjust_volume(-VOLUME_STEP)
+        print(f"Volume: {self.player.volume:.0%}")
 
 
 # ---------------------------------------------------------------------------

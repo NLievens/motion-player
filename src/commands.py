@@ -221,9 +221,11 @@ def cmd_ok(ctrl):
 # Volume Commands
 def cmd_up(ctrl):
     print("Volume Up")
+    ctrl.volume_up()
 
 def cmd_down(ctrl):
     print("Volume Down")
+    ctrl.volume_down()
 
 
 # Skip Commands
